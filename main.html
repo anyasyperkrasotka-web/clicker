@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lode Runner — мини-игра</title>
+  <style>
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: #171717; color: #eee; font: 16px monospace;
+    }
+    main { text-align: center; }
+    canvas {
+      width: 640px; height: 480px; max-width: 96vw;
+      image-rendering: pixelated; border: 4px solid #777;
+    }
+  </style>
+</head>
+<body>
+<main>
+  <p>← → — бег · ↑ ↓ — лестница · Z / X — яма слева / справа · R — заново</p>
+  <canvas id="game" width="320" height="240"></canvas>
+  <p id="info"></p>
+</main>
+
+<script>
+const canvas = document.querySelector("#game");
+const ctx = canvas.getContext("2d");
+const info = document.querySelector("#info");
+
+const W = 20, H = 15, S = 16;
+
+// # — кирпич, H — лестница, G — золото, P — игрок
+const level = [
+  "####################",
+  "#........H........G#",
+  "#........H.........#",
+  "#..G#####H#####G...#",
+  "#........H.........#",
+  "#........H.........#",
+  "#########H#########",
+  "#........H.........#",
+  "#..G.....H.....G...#",
+  "#........H.........#",
+  "#########H##########",
+  "#........H.........#",
+  "#P......GH......G..#",
+  "#........H.........#",
+  "####################"
+];
+
+let grid, player, enemies, gold, pits, won, lost, tick;
+const held = new Set();
+
+function reset() {
+  grid = level.map(row => row.split(""));
+  gold = [];
+  pits = [];
+  player = { x: 1, y: 12, dir: 1 };
+  enemies = [
+    { x: 16, y: 1, dir: -1, wait: 0 },
+    { x: 3, y: 8, dir: 1, wait: 0 }
+  ];
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (grid[y][x] === "G") {
+        gold.push({ x, y });
+        grid[y][x] = ".";
+      } else if (grid[y][x] === "P") {
+        player.x = x;
+        player.y = y;
+        grid[y][x] = ".";
+      }
+    }
+  }
+
+  won = false;
+  lost = false;
+  tick = 0;
+}
+
+addEventListener("keydown", e => {
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(e.key)) {
+    e.preventDefault();
+  }
+
+  held.add(e.key);
+  if (e.key.toLowerCase() === "r") reset();
+  if (!won && !lost && e.key.toLowerCase() === "z") dig(-1);
+  if (!won && !lost && e.key.toLowerCase() === "x") dig(1);
+});
+
+addEventListener("keyup", e => held.delete(e.key));
+
+function tile(x, y) {
+  if (x < 0 || x >= W || y < 0 || y >= H) return "#";
+  return grid[y][x];
+}
+
+function solid(x, y) {
+  return tile(x, y) === "#";
+}
+
+function ladder(x, y) {
+  return tile(x, y) === "H";
+}
+
+function supported(x, y) {
+  return solid(x, y + 1) || ladder(x, y + 1) || y === H - 1;
+}
+
+function collectGold() {
+  const i = gold.findIndex(g => g.x === player.x && g.y === player.y);
+  if (i !== -1) gold.splice(i, 1);
+}
+
+function dig(direction) {
+  const x = player.x + direction;
+  const y = player.y + 1;
+
+  if (y < H - 1 && tile(x, y) === "#") {
+    grid[y][x] = ".";
+    pits.push({ x, y, time: 150 });
+  }
+}
+
+function movePlayer() {
+  if (tick % 7 !== 0) return;
+
+  let nx = player.x;
+  let ny = player.y;
+
+  if (held.has("ArrowLeft")) {
+    nx--;
+    player.dir = -1;
+  } else if (held.has("ArrowRight")) {
+    nx++;
+    player.dir = 1;
+  } else if (held.has("ArrowUp") && ladder(player.x, player.y)) {
+    ny--;
+  } else if (
+    held.has("ArrowDown") &&
+    (ladder(player.x, player.y) || ladder(player.x, player.y + 1))
+  ) {
+    ny++;
+  } else if (!supported(player.x, player.y)) {
+    ny++;
+  }
+
+  if (!solid(nx, player.y)) player.x = nx;
+  if (!solid(player.x, ny)) player.y = ny;
+
+  collectGold();
+
+  // Выход — верхний правый угол. Он открывается после сбора золота.
+  if (gold.length === 0 && player.x === W - 2 && player.y <= 1) {
+    won = true;
+  }
+}
+
+function moveEnemies() {
+  if (tick % 18 !== 0) return;
+
+  for (const enemy of enemies) {
+    if (enemy.wait > 0) {
+      enemy.wait--;
+      continue;
+    }
+
+    if (!supported(enemy.x, enemy.y)) {
+      enemy.y++;
+    } else {
+      const direction = Math.sign(player.x - enemy.x);
+      const nx = enemy.x + (direction || enemy.dir);
+
+      if (!solid(nx, enemy.y) && supported(nx, enemy.y)) {
+        enemy.x = nx;
+        enemy.dir = direction || enemy.dir;
+      } else if (ladder(enemy.x, enemy.y) && !solid(enemy.x, enemy.y - 1)) {
+        enemy.y--;
+      } else if (ladder(enemy.x, enemy.y + 1) && !solid(enemy.x, enemy.y + 1)) {
+        enemy.y++;
+      } else {
+        enemy.dir *= -1;
+      }
+    }
+
+    if (enemy.x === player.x && enemy.y === player.y) lost = true;
+  }
+}
+
+function update() {
+  if (won || lost) return;
+
+  tick++;
+  movePlayer();
+  moveEnemies();
+
+  pits = pits.filter(pit => {
+    pit.time--;
+    if (pit.time <= 0 && grid[pit.y][pit.x] === ".") {
+      grid[pit.y][pit.x] = "#";
+    }
+    return pit.time > 0;
+  });
+}
+
+function draw() {
+  ctx.fillStyle = "#101820";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const cell = tile(x, y);
+      const px = x * S;
+      const py = y * S;
+
+      if (cell === "#") {
+        ctx.fillStyle = "#a85d2a";
+        ctx.fillRect(px, py, S, S);
+        ctx.fillStyle = "#d9904b";
+        ctx.fillRect(px + 1, py + 2, 6, 3);
+        ctx.fillRect(px + 9, py + 2, 6, 3);
+        ctx.fillRect(px + 5, py + 9, 6, 3);
+      } else if (cell === "H") {
+        // Лестницы непрерывно соединяют этажи.
+        ctx.fillStyle = "#ffd34e";
+        ctx.fillRect(px + 3, py, 3, S);
+        ctx.fillRect(px + 10, py, 3, S);
+        ctx.fillStyle = "#fff0a0";
+        for (let r = 2; r < S; r += 5) {
+          ctx.fillRect(px + 3, py + r, 10, 2);
+        }
+      }
+    }
+  }
+
+  for (const g of gold) {
+    ctx.fillStyle = "#ffd83d";
+    ctx.fillRect(g.x * S + 5, g.y * S + 4, 6, 8);
+    ctx.fillStyle = "#fff2a8";
+    ctx.fillRect(g.x * S + 7, g.y * S + 5, 2, 5);
+  }
+
+  if (gold.length === 0) {
+    ctx.fillStyle = "#55e0a0";
+    ctx.fillRect((W - 2) * S + 3, 2, 10, 14);
+    ctx.fillStyle = "#101820";
+    ctx.fillRect((W - 2) * S + 6, 6, 2, 2);
+  }
+
+  for (const enemy of enemies) {
+    ctx.fillStyle = "#ec5656";
+    ctx.fillRect(enemy.x * S + 3, enemy.y * S + 3, 10, 11);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(enemy.x * S + 5, enemy.y * S + 5, 2, 2);
+    ctx.fillRect(enemy.x * S + 9, enemy.y * S + 5, 2, 2);
+  }
+
+  ctx.fillStyle = "#51b8ff";
+  ctx.fillRect(player.x * S + 3, player.y * S + 3, 10, 12);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(player.x * S + 5, player.y * S + 5, 2, 2);
+  ctx.fillRect(player.x * S + 9, player.y * S + 5, 2, 2);
+
+  if (won || lost) {
+    ctx.fillStyle = "rgba(0, 0, 0, .78)";
+    ctx.fillRect(40, 96, 240, 48);
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "center";
+    ctx.font = "14px monospace";
+    ctx.fillText(won ? "УРОВЕНЬ ПРОЙДЕН!" : "ПОПАЛСЯ!", 160, 117);
+    ctx.font = "9px monospace";
+    ctx.fillText("Нажми R, чтобы сыграть снова", 160, 133);
+  }
+
+  info.textContent =
+    `Золото: ${gold.length} · После сбора доберись до выхода справа наверху`;
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+reset();
+loop();
+</script>
+</body>
+</html>
